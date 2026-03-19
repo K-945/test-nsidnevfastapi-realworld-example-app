@@ -4,17 +4,19 @@ from starlette.status import HTTP_201_CREATED, HTTP_400_BAD_REQUEST
 from app.api.dependencies.database import get_repository
 from app.core.config import get_app_settings
 from app.core.settings.app import AppSettings
-from app.db.errors import EntityDoesNotExist
 from app.db.repositories.users import UsersRepository
 from app.models.schemas.users import (
     UserInCreate,
     UserInLogin,
     UserInResponse,
-    UserWithToken,
 )
 from app.resources import strings
-from app.services import jwt
-from app.services.authentication import check_email_is_taken, check_username_is_taken
+from app.services.auth_service import (
+    AuthService,
+    EmailTakenError,
+    InvalidCredentialsError,
+    UsernameTakenError,
+)
 
 router = APIRouter()
 
@@ -25,32 +27,15 @@ async def login(
     users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
     settings: AppSettings = Depends(get_app_settings),
 ) -> UserInResponse:
-    wrong_login_error = HTTPException(
-        status_code=HTTP_400_BAD_REQUEST,
-        detail=strings.INCORRECT_LOGIN_INPUT,
-    )
-
+    auth_service = AuthService(users_repo, settings)
     try:
-        user = await users_repo.get_user_by_email(email=user_login.email)
-    except EntityDoesNotExist as existence_error:
-        raise wrong_login_error from existence_error
-
-    if not user.check_password(user_login.password):
-        raise wrong_login_error
-
-    token = jwt.create_access_token_for_user(
-        user,
-        str(settings.secret_key.get_secret_value()),
-    )
-    return UserInResponse(
-        user=UserWithToken(
-            username=user.username,
-            email=user.email,
-            bio=user.bio,
-            image=user.image,
-            token=token,
-        ),
-    )
+        user_with_token = await auth_service.login(user_login)
+    except InvalidCredentialsError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.INCORRECT_LOGIN_INPUT,
+        )
+    return UserInResponse(user=user_with_token)
 
 
 @router.post(
@@ -64,30 +49,17 @@ async def register(
     users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
     settings: AppSettings = Depends(get_app_settings),
 ) -> UserInResponse:
-    if await check_username_is_taken(users_repo, user_create.username):
+    auth_service = AuthService(users_repo, settings)
+    try:
+        user_with_token = await auth_service.register(user_create)
+    except UsernameTakenError:
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.USERNAME_TAKEN,
         )
-
-    if await check_email_is_taken(users_repo, user_create.email):
+    except EmailTakenError:
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.EMAIL_TAKEN,
         )
-
-    user = await users_repo.create_user(**user_create.dict())
-
-    token = jwt.create_access_token_for_user(
-        user,
-        str(settings.secret_key.get_secret_value()),
-    )
-    return UserInResponse(
-        user=UserWithToken(
-            username=user.username,
-            email=user.email,
-            bio=user.bio,
-            image=user.image,
-            token=token,
-        ),
-    )
+    return UserInResponse(user=user_with_token)

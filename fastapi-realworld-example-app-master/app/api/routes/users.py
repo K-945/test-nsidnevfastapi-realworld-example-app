@@ -9,8 +9,7 @@ from app.db.repositories.users import UsersRepository
 from app.models.domain.users import User
 from app.models.schemas.users import UserInResponse, UserInUpdate, UserWithToken
 from app.resources import strings
-from app.services import jwt
-from app.services.authentication import check_email_is_taken, check_username_is_taken
+from app.services.users_service import EmailTakenError, UsernameTakenError, UsersService
 
 router = APIRouter()
 
@@ -18,21 +17,12 @@ router = APIRouter()
 @router.get("", response_model=UserInResponse, name="users:get-current-user")
 async def retrieve_current_user(
     user: User = Depends(get_current_user_authorizer()),
+    users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
     settings: AppSettings = Depends(get_app_settings),
 ) -> UserInResponse:
-    token = jwt.create_access_token_for_user(
-        user,
-        str(settings.secret_key.get_secret_value()),
-    )
-    return UserInResponse(
-        user=UserWithToken(
-            username=user.username,
-            email=user.email,
-            bio=user.bio,
-            image=user.image,
-            token=token,
-        ),
-    )
+    users_service = UsersService(users_repo, settings)
+    user_with_token = await users_service.get_current_user(user)
+    return UserInResponse(user=user_with_token)
 
 
 @router.put("", response_model=UserInResponse, name="users:update-current-user")
@@ -42,32 +32,17 @@ async def update_current_user(
     users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
     settings: AppSettings = Depends(get_app_settings),
 ) -> UserInResponse:
-    if user_update.username and user_update.username != current_user.username:
-        if await check_username_is_taken(users_repo, user_update.username):
-            raise HTTPException(
-                status_code=HTTP_400_BAD_REQUEST,
-                detail=strings.USERNAME_TAKEN,
-            )
-
-    if user_update.email and user_update.email != current_user.email:
-        if await check_email_is_taken(users_repo, user_update.email):
-            raise HTTPException(
-                status_code=HTTP_400_BAD_REQUEST,
-                detail=strings.EMAIL_TAKEN,
-            )
-
-    user = await users_repo.update_user(user=current_user, **user_update.dict())
-
-    token = jwt.create_access_token_for_user(
-        user,
-        str(settings.secret_key.get_secret_value()),
-    )
-    return UserInResponse(
-        user=UserWithToken(
-            username=user.username,
-            email=user.email,
-            bio=user.bio,
-            image=user.image,
-            token=token,
-        ),
-    )
+    users_service = UsersService(users_repo, settings)
+    try:
+        user_with_token = await users_service.update_user(current_user, user_update)
+    except UsernameTakenError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.USERNAME_TAKEN,
+        )
+    except EmailTakenError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.EMAIL_TAKEN,
+        )
+    return UserInResponse(user=user_with_token)

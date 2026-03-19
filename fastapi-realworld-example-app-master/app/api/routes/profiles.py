@@ -9,6 +9,13 @@ from app.models.domain.profiles import Profile
 from app.models.domain.users import User
 from app.models.schemas.profiles import ProfileInResponse
 from app.resources import strings
+from app.services.profiles_service import (
+    AlreadyFollowingError,
+    CannotFollowYourselfError,
+    CannotUnfollowYourselfError,
+    NotFollowingError,
+    ProfilesService,
+)
 
 router = APIRouter()
 
@@ -34,24 +41,20 @@ async def follow_for_user(
     user: User = Depends(get_current_user_authorizer()),
     profiles_repo: ProfilesRepository = Depends(get_repository(ProfilesRepository)),
 ) -> ProfileInResponse:
-    if user.username == profile.username:
+    profiles_service = ProfilesService(profiles_repo)
+    try:
+        updated_profile = await profiles_service.follow_user(profile, user)
+    except CannotFollowYourselfError:
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.UNABLE_TO_FOLLOW_YOURSELF,
         )
-
-    if profile.following:
+    except AlreadyFollowingError:
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.USER_IS_ALREADY_FOLLOWED,
         )
-
-    await profiles_repo.add_user_into_followers(
-        target_user=profile,
-        requested_user=user,
-    )
-
-    return ProfileInResponse(profile=profile.copy(update={"following": True}))
+    return ProfileInResponse(profile=updated_profile)
 
 
 @router.delete(
@@ -64,21 +67,17 @@ async def unsubscribe_from_user(
     user: User = Depends(get_current_user_authorizer()),
     profiles_repo: ProfilesRepository = Depends(get_repository(ProfilesRepository)),
 ) -> ProfileInResponse:
-    if user.username == profile.username:
+    profiles_service = ProfilesService(profiles_repo)
+    try:
+        updated_profile = await profiles_service.unfollow_user(profile, user)
+    except CannotUnfollowYourselfError:
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.UNABLE_TO_UNSUBSCRIBE_FROM_YOURSELF,
         )
-
-    if not profile.following:
+    except NotFollowingError:
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.USER_IS_NOT_FOLLOWED,
         )
-
-    await profiles_repo.remove_user_from_followers(
-        target_user=profile,
-        requested_user=user,
-    )
-
-    return ProfileInResponse(profile=profile.copy(update={"following": False}))
+    return ProfileInResponse(profile=updated_profile)
