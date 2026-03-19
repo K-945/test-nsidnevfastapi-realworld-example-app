@@ -19,11 +19,7 @@ from app.models.schemas.comments import (
     CommentInResponse,
     ListOfCommentsInResponse,
 )
-from app.services.comments import (
-    create_comment_for_article as create_comment_for_article_service,
-    delete_comment as delete_comment_service,
-    list_comments_for_article as list_comments_for_article_service,
-)
+from app.services.comments_service import CommentsService
 
 router = APIRouter()
 
@@ -38,11 +34,9 @@ async def list_comments_for_article(
     user: Optional[User] = Depends(get_current_user_authorizer(required=False)),
     comments_repo: CommentsRepository = Depends(get_repository(CommentsRepository)),
 ) -> ListOfCommentsInResponse:
-    return await list_comments_for_article_service(
-        comments_repo,
-        article=article,
-        user=user,
-    )
+    comments_service = CommentsService(comments_repo)
+    comments = await comments_service.get_comments_for_article(article=article, user=user)
+    return ListOfCommentsInResponse(comments=comments)
 
 
 @router.post(
@@ -57,11 +51,11 @@ async def create_comment_for_article(
     user: User = Depends(get_current_user_authorizer()),
     comments_repo: CommentsRepository = Depends(get_repository(CommentsRepository)),
 ) -> CommentInResponse:
-    comment = await create_comment_for_article_service(
-        comments_repo,
-        comment_create=comment_create,
+    comments_service = CommentsService(comments_repo)
+    comment = await comments_service.create_comment(
         article=article,
         user=user,
+        comment_create=comment_create,
     )
     return CommentInResponse(comment=comment)
 
@@ -77,4 +71,5 @@ async def delete_comment_from_article(
     comment: Comment = Depends(get_comment_by_id_from_path),
     comments_repo: CommentsRepository = Depends(get_repository(CommentsRepository)),
 ) -> None:
-    await delete_comment_service(comments_repo, comment=comment)
+    comments_service = CommentsService(comments_repo)
+    await comments_service.delete_comment(comment=comment)

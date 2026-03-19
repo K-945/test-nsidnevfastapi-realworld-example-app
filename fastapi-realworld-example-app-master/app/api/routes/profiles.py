@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from starlette.status import HTTP_400_BAD_REQUEST
 
 from app.api.dependencies.authentication import get_current_user_authorizer
 from app.api.dependencies.database import get_repository
@@ -7,7 +8,14 @@ from app.db.repositories.profiles import ProfilesRepository
 from app.models.domain.profiles import Profile
 from app.models.domain.users import User
 from app.models.schemas.profiles import ProfileInResponse
-from app.services.profiles import follow_user as follow_user_service, unfollow_user as unfollow_user_service
+from app.resources import strings
+from app.services.profiles_service import (
+    AlreadyFollowingError,
+    CannotFollowYourselfError,
+    CannotUnfollowYourselfError,
+    NotFollowingError,
+    ProfilesService,
+)
 
 router = APIRouter()
 
@@ -33,11 +41,19 @@ async def follow_for_user(
     user: User = Depends(get_current_user_authorizer()),
     profiles_repo: ProfilesRepository = Depends(get_repository(ProfilesRepository)),
 ) -> ProfileInResponse:
-    updated_profile = await follow_user_service(
-        profiles_repo,
-        target_profile=profile,
-        current_user=user,
-    )
+    profiles_service = ProfilesService(profiles_repo)
+    try:
+        updated_profile = await profiles_service.follow_user(profile, user)
+    except CannotFollowYourselfError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.UNABLE_TO_FOLLOW_YOURSELF,
+        )
+    except AlreadyFollowingError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.USER_IS_ALREADY_FOLLOWED,
+        )
     return ProfileInResponse(profile=updated_profile)
 
 
@@ -51,9 +67,17 @@ async def unsubscribe_from_user(
     user: User = Depends(get_current_user_authorizer()),
     profiles_repo: ProfilesRepository = Depends(get_repository(ProfilesRepository)),
 ) -> ProfileInResponse:
-    updated_profile = await unfollow_user_service(
-        profiles_repo,
-        target_profile=profile,
-        current_user=user,
-    )
+    profiles_service = ProfilesService(profiles_repo)
+    try:
+        updated_profile = await profiles_service.unfollow_user(profile, user)
+    except CannotUnfollowYourselfError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.UNABLE_TO_UNSUBSCRIBE_FROM_YOURSELF,
+        )
+    except NotFollowingError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.USER_IS_NOT_FOLLOWED,
+        )
     return ProfileInResponse(profile=updated_profile)

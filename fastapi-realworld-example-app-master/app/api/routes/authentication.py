@@ -1,5 +1,5 @@
-from fastapi import APIRouter, Body, Depends
-from starlette.status import HTTP_201_CREATED
+from fastapi import APIRouter, Body, Depends, HTTPException
+from starlette.status import HTTP_201_CREATED, HTTP_400_BAD_REQUEST
 
 from app.api.dependencies.database import get_repository
 from app.core.config import get_app_settings
@@ -10,7 +10,13 @@ from app.models.schemas.users import (
     UserInLogin,
     UserInResponse,
 )
-from app.services.authentication import login as login_service, register as register_service
+from app.resources import strings
+from app.services.auth_service import (
+    AuthService,
+    EmailTakenError,
+    InvalidCredentialsError,
+    UsernameTakenError,
+)
 
 router = APIRouter()
 
@@ -21,11 +27,14 @@ async def login(
     users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
     settings: AppSettings = Depends(get_app_settings),
 ) -> UserInResponse:
-    user_with_token = await login_service(
-        users_repo,
-        user_login=user_login,
-        settings=settings,
-    )
+    auth_service = AuthService(users_repo, settings)
+    try:
+        user_with_token = await auth_service.login(user_login)
+    except InvalidCredentialsError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.INCORRECT_LOGIN_INPUT,
+        )
     return UserInResponse(user=user_with_token)
 
 
@@ -40,9 +49,17 @@ async def register(
     users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
     settings: AppSettings = Depends(get_app_settings),
 ) -> UserInResponse:
-    user_with_token = await register_service(
-        users_repo,
-        user_create=user_create,
-        settings=settings,
-    )
+    auth_service = AuthService(users_repo, settings)
+    try:
+        user_with_token = await auth_service.register(user_create)
+    except UsernameTakenError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.USERNAME_TAKEN,
+        )
+    except EmailTakenError:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=strings.EMAIL_TAKEN,
+        )
     return UserInResponse(user=user_with_token)

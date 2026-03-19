@@ -1,106 +1,88 @@
-from typing import Optional
-
-from fastapi import APIRouter, Body, Depends, Response
+from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette import status
 
-from app.api.dependencies.articles import (
-    check_article_modification_permissions,
-    get_article_by_slug_from_path,
-    get_articles_filters,
-)
+from app.api.dependencies.articles import get_article_by_slug_from_path
 from app.api.dependencies.authentication import get_current_user_authorizer
 from app.api.dependencies.database import get_repository
 from app.db.repositories.articles import ArticlesRepository
 from app.models.domain.articles import Article
 from app.models.domain.users import User
 from app.models.schemas.articles import (
-    ArticleForResponse,
-    ArticleInCreate,
+    DEFAULT_ARTICLES_LIMIT,
+    DEFAULT_ARTICLES_OFFSET,
     ArticleInResponse,
-    ArticleInUpdate,
-    ArticlesFilters,
     ListOfArticlesInResponse,
 )
-from app.services.articles import (
-    create_new_article as create_new_article_service,
-    list_articles as list_articles_service,
-    update_article as update_article_service,
+from app.resources import strings
+from app.services.articles_service import (
+    ArticleAlreadyFavoritedError,
+    ArticleNotFavoritedError,
+    ArticlesService,
 )
 
 router = APIRouter()
 
 
-@router.get("", response_model=ListOfArticlesInResponse, name="articles:list-articles")
-async def list_articles(
-    articles_filters: ArticlesFilters = Depends(get_articles_filters),
-    user: Optional[User] = Depends(get_current_user_authorizer(required=False)),
+@router.get(
+    "/feed",
+    response_model=ListOfArticlesInResponse,
+    name="articles:get-user-feed-articles",
+)
+async def get_articles_for_user_feed(
+    limit: int = Query(DEFAULT_ARTICLES_LIMIT, ge=1),
+    offset: int = Query(DEFAULT_ARTICLES_OFFSET, ge=0),
+    user: User = Depends(get_current_user_authorizer()),
     articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
 ) -> ListOfArticlesInResponse:
-    return await list_articles_service(
-        articles_repo,
-        tag=articles_filters.tag,
-        author=articles_filters.author,
-        favorited=articles_filters.favorited,
-        limit=articles_filters.limit,
-        offset=articles_filters.offset,
-        requested_user=user,
+    articles_service = ArticlesService(articles_repo)
+    articles_for_response = await articles_service.get_user_feed(
+        user=user,
+        limit=limit,
+        offset=offset,
+    )
+    return ListOfArticlesInResponse(
+        articles=articles_for_response,
+        articles_count=len(articles_for_response),
     )
 
 
 @router.post(
-    "",
-    status_code=status.HTTP_201_CREATED,
+    "/{slug}/favorite",
     response_model=ArticleInResponse,
-    name="articles:create-article",
+    name="articles:mark-article-favorite",
 )
-async def create_new_article(
-    article_create: ArticleInCreate = Body(..., embed=True, alias="article"),
+async def mark_article_as_favorite(
+    article: Article = Depends(get_article_by_slug_from_path),
     user: User = Depends(get_current_user_authorizer()),
     articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
 ) -> ArticleInResponse:
-    article = await create_new_article_service(
-        articles_repo,
-        article_create=article_create,
-        author=user,
-    )
-    return ArticleInResponse(article=ArticleForResponse.from_orm(article))
-
-
-@router.get("/{slug}", response_model=ArticleInResponse, name="articles:get-article")
-async def retrieve_article_by_slug(
-    article: Article = Depends(get_article_by_slug_from_path),
-) -> ArticleInResponse:
-    return ArticleInResponse(article=ArticleForResponse.from_orm(article))
-
-
-@router.put(
-    "/{slug}",
-    response_model=ArticleInResponse,
-    name="articles:update-article",
-    dependencies=[Depends(check_article_modification_permissions)],
-)
-async def update_article_by_slug(
-    article_update: ArticleInUpdate = Body(..., embed=True, alias="article"),
-    current_article: Article = Depends(get_article_by_slug_from_path),
-    articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
-) -> ArticleInResponse:
-    article = await update_article_service(
-        articles_repo,
-        current_article=current_article,
-        article_update=article_update,
-    )
-    return ArticleInResponse(article=ArticleForResponse.from_orm(article))
+    articles_service = ArticlesService(articles_repo)
+    try:
+        article_for_response = await articles_service.favorite_article(article=article, user=user)
+    except ArticleAlreadyFavoritedError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=strings.ARTICLE_IS_ALREADY_FAVORITED,
+        )
+    return ArticleInResponse(article=article_for_response)
 
 
 @router.delete(
-    "/{slug}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    name="articles:delete-article",
-    dependencies=[Depends(check_article_modification_permissions)],
-    response_class=Response,
+    "/{slug}/favorite",
+    response_model=ArticleInResponse,
+    name="articles:unmark-article-favorite",
 )
-async def delete_article_by_slug(
+async def remove_article_from_favorites(
     article: Article = Depends(get_article_by_slug_from_path),
+    user: User = Depends(get_current_user_authorizer()),
     articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
-) -> None:
-    await articles_repo.delete_article(article=article)
+) -> ArticleInResponse:
+    articles_service = ArticlesService(articles_repo)
+    try:
+        article_for_response = await articles_service.unfavorite_article(article=article, user=user)
+    except ArticleNotFavoritedError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=strings.ARTICLE_IS_NOT_FAVORITED,
+        )
+    return ArticleInResponse(article=article_for_response)
