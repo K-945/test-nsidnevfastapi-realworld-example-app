@@ -22,18 +22,24 @@ from app.models.schemas.articles import (
     ListOfArticlesInResponse,
 )
 from app.resources import strings
-from app.services.articles import check_article_exists, get_slug_for_article
+from app.services.articles import ArticlesService, get_slug_for_article
 
 router = APIRouter()
+
+
+async def get_articles_service(
+    articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
+) -> ArticlesService:
+    return ArticlesService(articles_repo)
 
 
 @router.get("", response_model=ListOfArticlesInResponse, name="articles:list-articles")
 async def list_articles(
     articles_filters: ArticlesFilters = Depends(get_articles_filters),
     user: Optional[User] = Depends(get_current_user_authorizer(required=False)),
-    articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
+    articles_service: ArticlesService = Depends(get_articles_service),
 ) -> ListOfArticlesInResponse:
-    articles = await articles_repo.filter_articles(
+    articles = await articles_service.list_articles(
         tag=articles_filters.tag,
         author=articles_filters.author,
         favorited=articles_filters.favorited,
@@ -59,23 +65,16 @@ async def list_articles(
 async def create_new_article(
     article_create: ArticleInCreate = Body(..., embed=True, alias="article"),
     user: User = Depends(get_current_user_authorizer()),
-    articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
+    articles_service: ArticlesService = Depends(get_articles_service),
 ) -> ArticleInResponse:
     slug = get_slug_for_article(article_create.title)
-    if await check_article_exists(articles_repo, slug):
+    if await articles_service.check_article_exists(slug):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=strings.ARTICLE_ALREADY_EXISTS,
         )
 
-    article = await articles_repo.create_article(
-        slug=slug,
-        title=article_create.title,
-        description=article_create.description,
-        body=article_create.body,
-        author=user,
-        tags=article_create.tags,
-    )
+    article = await articles_service.create_article(article_create, user)
     return ArticleInResponse(article=ArticleForResponse.from_orm(article))
 
 
@@ -95,14 +94,9 @@ async def retrieve_article_by_slug(
 async def update_article_by_slug(
     article_update: ArticleInUpdate = Body(..., embed=True, alias="article"),
     current_article: Article = Depends(get_article_by_slug_from_path),
-    articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
+    articles_service: ArticlesService = Depends(get_articles_service),
 ) -> ArticleInResponse:
-    slug = get_slug_for_article(article_update.title) if article_update.title else None
-    article = await articles_repo.update_article(
-        article=current_article,
-        slug=slug,
-        **article_update.dict(),
-    )
+    article = await articles_service.update_article(current_article, article_update)
     return ArticleInResponse(article=ArticleForResponse.from_orm(article))
 
 
@@ -115,6 +109,6 @@ async def update_article_by_slug(
 )
 async def delete_article_by_slug(
     article: Article = Depends(get_article_by_slug_from_path),
-    articles_repo: ArticlesRepository = Depends(get_repository(ArticlesRepository)),
+    articles_service: ArticlesService = Depends(get_articles_service),
 ) -> None:
-    await articles_repo.delete_article(article=article)
+    await articles_service.delete_article(article=article)
