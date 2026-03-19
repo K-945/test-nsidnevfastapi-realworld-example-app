@@ -9,33 +9,44 @@ from app.models.schemas.users import (
     UserInCreate,
     UserInLogin,
     UserInResponse,
+    UserWithToken,
 )
 from app.resources import strings
-from app.services.auth_service import (
-    AuthService,
-    EmailTakenError,
-    InvalidCredentialsError,
-    UsernameTakenError,
-)
+from app.services.users import UsersService
 
 router = APIRouter()
+
+
+async def get_users_service(
+    users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
+    settings: AppSettings = Depends(get_app_settings),
+) -> UsersService:
+    return UsersService(users_repo, settings)
 
 
 @router.post("/login", response_model=UserInResponse, name="auth:login")
 async def login(
     user_login: UserInLogin = Body(..., embed=True, alias="user"),
-    users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
-    settings: AppSettings = Depends(get_app_settings),
+    users_service: UsersService = Depends(get_users_service),
 ) -> UserInResponse:
-    auth_service = AuthService(users_repo, settings)
-    try:
-        user_with_token = await auth_service.login(user_login)
-    except InvalidCredentialsError:
+    user = await users_service.login(user_login)
+
+    if not user:
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.INCORRECT_LOGIN_INPUT,
         )
-    return UserInResponse(user=user_with_token)
+
+    token = users_service.create_access_token(user)
+    return UserInResponse(
+        user=UserWithToken(
+            username=user.username,
+            email=user.email,
+            bio=user.bio,
+            image=user.image,
+            token=token,
+        ),
+    )
 
 
 @router.post(
@@ -46,20 +57,29 @@ async def login(
 )
 async def register(
     user_create: UserInCreate = Body(..., embed=True, alias="user"),
-    users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
-    settings: AppSettings = Depends(get_app_settings),
+    users_service: UsersService = Depends(get_users_service),
 ) -> UserInResponse:
-    auth_service = AuthService(users_repo, settings)
-    try:
-        user_with_token = await auth_service.register(user_create)
-    except UsernameTakenError:
+    if await users_service.check_username_is_taken(user_create.username):
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.USERNAME_TAKEN,
         )
-    except EmailTakenError:
+
+    if await users_service.check_email_is_taken(user_create.email):
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=strings.EMAIL_TAKEN,
         )
-    return UserInResponse(user=user_with_token)
+
+    user = await users_service.register(user_create)
+
+    token = users_service.create_access_token(user)
+    return UserInResponse(
+        user=UserWithToken(
+            username=user.username,
+            email=user.email,
+            bio=user.bio,
+            image=user.image,
+            token=token,
+        ),
+    )

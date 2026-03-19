@@ -19,9 +19,15 @@ from app.models.schemas.comments import (
     CommentInResponse,
     ListOfCommentsInResponse,
 )
-from app.services.comments_service import CommentsService
+from app.services.comments import CommentsService
 
 router = APIRouter()
+
+
+async def get_comments_service(
+    comments_repo: CommentsRepository = Depends(get_repository(CommentsRepository)),
+) -> CommentsService:
+    return CommentsService(comments_repo)
 
 
 @router.get(
@@ -32,10 +38,12 @@ router = APIRouter()
 async def list_comments_for_article(
     article: Article = Depends(get_article_by_slug_from_path),
     user: Optional[User] = Depends(get_current_user_authorizer(required=False)),
-    comments_repo: CommentsRepository = Depends(get_repository(CommentsRepository)),
+    comments_service: CommentsService = Depends(get_comments_service),
 ) -> ListOfCommentsInResponse:
-    comments_service = CommentsService(comments_repo)
-    comments = await comments_service.get_comments_for_article(article=article, user=user)
+    comments = await comments_service.list_comments_for_article(
+        article=article,
+        user=user,
+    )
     return ListOfCommentsInResponse(comments=comments)
 
 
@@ -49,13 +57,12 @@ async def create_comment_for_article(
     comment_create: CommentInCreate = Body(..., embed=True, alias="comment"),
     article: Article = Depends(get_article_by_slug_from_path),
     user: User = Depends(get_current_user_authorizer()),
-    comments_repo: CommentsRepository = Depends(get_repository(CommentsRepository)),
+    comments_service: CommentsService = Depends(get_comments_service),
 ) -> CommentInResponse:
-    comments_service = CommentsService(comments_repo)
     comment = await comments_service.create_comment(
+        comment_create=comment_create,
         article=article,
         user=user,
-        comment_create=comment_create,
     )
     return CommentInResponse(comment=comment)
 
@@ -69,7 +76,6 @@ async def create_comment_for_article(
 )
 async def delete_comment_from_article(
     comment: Comment = Depends(get_comment_by_id_from_path),
-    comments_repo: CommentsRepository = Depends(get_repository(CommentsRepository)),
+    comments_service: CommentsService = Depends(get_comments_service),
 ) -> None:
-    comments_service = CommentsService(comments_repo)
     await comments_service.delete_comment(comment=comment)
