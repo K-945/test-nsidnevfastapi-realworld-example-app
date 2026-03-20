@@ -47,9 +47,9 @@ async def client(initialized_app: FastAPI) -> AsyncClient:
 
 @pytest.fixture
 def authorization_prefix() -> str:
-    from app.core.config import get_app_settings
+    from app.api.dependencies.config import get_settings
 
-    settings = get_app_settings()
+    settings = get_settings()
     jwt_token_prefix = settings.jwt_token_prefix
 
     return jwt_token_prefix

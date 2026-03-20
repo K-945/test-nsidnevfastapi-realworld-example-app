@@ -6,8 +6,8 @@ from fastapi.security import APIKeyHeader
 from starlette import requests, status
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.dependencies.config import get_settings
 from app.api.dependencies.database import get_repository
-from app.core.config import get_app_settings
 from app.core.settings.app import AppSettings
 from app.db.errors import EntityDoesNotExist
 from app.db.repositories.users import UsersRepository
@@ -32,20 +32,17 @@ class RWAPIKeyHeader(APIKeyHeader):
             )
 
 
-def get_current_user_authorizer(*, required: bool = True) -> Callable:  # type: ignore
-    return _get_current_user if required else _get_current_user_optional
-
-
-def _get_authorization_header_retriever(
-    *,
-    required: bool = True,
-) -> Callable:  # type: ignore
-    return _get_authorization_header if required else _get_authorization_header_optional
+def get_authorization_header_retriever(
+    *, required: bool = True
+) -> Callable[..., Optional[str]]:
+    if required:
+        return _get_authorization_header
+    return _get_authorization_header_optional
 
 
 def _get_authorization_header(
     api_key: str = Security(RWAPIKeyHeader(name=HEADER_KEY)),
-    settings: AppSettings = Depends(get_app_settings),
+    settings: AppSettings = Depends(get_settings),
 ) -> str:
     try:
         token_prefix, token = api_key.split(" ")
@@ -67,18 +64,24 @@ def _get_authorization_header_optional(
     authorization: Optional[str] = Security(
         RWAPIKeyHeader(name=HEADER_KEY, auto_error=False),
     ),
-    settings: AppSettings = Depends(get_app_settings),
-) -> str:
+    settings: AppSettings = Depends(get_settings),
+) -> Optional[str]:
     if authorization:
         return _get_authorization_header(authorization, settings)
+    return None
 
-    return ""
+
+def get_token_from_header(
+    token: Optional[str] = Depends(get_authorization_header_retriever(required=False)),
+    settings: AppSettings = Depends(get_settings),
+) -> Optional[str]:
+    return token
 
 
-async def _get_current_user(
+async def get_current_user(
+    token: str = Depends(get_authorization_header_retriever(required=True)),
+    settings: AppSettings = Depends(get_settings),
     users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
-    token: str = Depends(_get_authorization_header_retriever()),
-    settings: AppSettings = Depends(get_app_settings),
 ) -> User:
     try:
         username = jwt.get_username_from_token(
@@ -100,12 +103,29 @@ async def _get_current_user(
         )
 
 
-async def _get_current_user_optional(
-    repo: UsersRepository = Depends(get_repository(UsersRepository)),
-    token: str = Depends(_get_authorization_header_retriever(required=False)),
-    settings: AppSettings = Depends(get_app_settings),
+async def get_current_user_optional(
+    token: Optional[str] = Depends(get_authorization_header_retriever(required=False)),
+    settings: AppSettings = Depends(get_settings),
+    users_repo: UsersRepository = Depends(get_repository(UsersRepository)),
 ) -> Optional[User]:
-    if token:
-        return await _get_current_user(repo, token, settings)
+    if not token:
+        return None
 
-    return None
+    try:
+        username = jwt.get_username_from_token(
+            token,
+            str(settings.secret_key.get_secret_value()),
+        )
+    except ValueError:
+        return None
+
+    try:
+        return await users_repo.get_user_by_username(username=username)
+    except EntityDoesNotExist:
+        return None
+
+
+def get_current_user_authorizer(*, required: bool = True) -> Callable[..., Optional[User]]:
+    if required:
+        return get_current_user
+    return get_current_user_optional
