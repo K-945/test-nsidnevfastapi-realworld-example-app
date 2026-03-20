@@ -61,6 +61,7 @@ addopts = '''
 '''
 env = [
   "SECRET_KEY=secret",
+  "DATABASE_URL=postgresql://postgres:postgres@localhost/postgres",
   "MAX_CONNECTIONS_COUNT=1",
   "MIN_CONNECTIONS_COUNT=1"
 ]

@@ -1,34 +1,30 @@
 from os import environ
-from typing import AsyncGenerator
 
 import pytest
 from asgi_lifespan import LifespanManager
-from asyncpg import Connection
 from asyncpg.pool import Pool
 from fastapi import FastAPI
 from httpx import AsyncClient
 
-from app.api.deps.database import DatabasePool, get_connection
 from app.db.repositories.articles import ArticlesRepository
 from app.db.repositories.users import UsersRepository
 from app.models.domain.articles import Article
 from app.models.domain.users import UserInDB
 from app.services import jwt
 from tests.fake_asyncpg_pool import FakeAsyncPGPool
-from tests.mock_deps import MockDatabasePool
 
 environ["APP_ENV"] = "test"
 
 
 @pytest.fixture
 def app() -> FastAPI:
-    from app.main import get_application
+    from app.main import get_application  # local import for testing purpose
 
     return get_application()
 
 
 @pytest.fixture
-async def initialized_app(app: FastAPI) -> AsyncGenerator[FastAPI, None]:
+async def initialized_app(app: FastAPI) -> FastAPI:
     async with LifespanManager(app):
         app.state.pool = await FakeAsyncPGPool.create_pool(app.state.pool)
         yield app
@@ -40,18 +36,7 @@ def pool(initialized_app: FastAPI) -> Pool:
 
 
 @pytest.fixture
-async def connection(pool: Pool) -> AsyncGenerator[Connection, None]:
-    async with pool.acquire() as conn:
-        yield conn
-
-
-@pytest.fixture
-def mock_db_pool(connection: Connection) -> DatabasePool:
-    return MockDatabasePool(connection)
-
-
-@pytest.fixture
-async def client(initialized_app: FastAPI) -> AsyncGenerator[AsyncClient, None]:
+async def client(initialized_app: FastAPI) -> AsyncClient:
     async with AsyncClient(
         app=initialized_app,
         base_url="http://testserver",
@@ -62,9 +47,9 @@ async def client(initialized_app: FastAPI) -> AsyncGenerator[AsyncClient, None]:
 
 @pytest.fixture
 def authorization_prefix() -> str:
-    from app.core.config import get_app_settings
+    from app.api.dependencies.config import get_settings
 
-    settings = get_app_settings()
+    settings = get_settings()
     jwt_token_prefix = settings.jwt_token_prefix
 
     return jwt_token_prefix
