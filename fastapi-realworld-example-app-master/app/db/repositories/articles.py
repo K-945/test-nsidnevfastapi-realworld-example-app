@@ -1,4 +1,4 @@
-from typing import List, Optional, Sequence, Union
+from typing import Dict, List, Optional, Sequence, Set, Union
 
 from asyncpg import Connection, Record
 from pypika import Query
@@ -17,7 +17,6 @@ from app.db.repositories.base import BaseRepository
 from app.db.repositories.profiles import ProfilesRepository
 from app.db.repositories.tags import TagsRepository
 from app.models.domain.articles import Article
-from app.models.domain.profiles import Profile
 from app.models.domain.users import User
 
 AUTHOR_USERNAME_ALIAS = "author_username"
@@ -99,7 +98,7 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
                 author_username=article.author.username,
             )
 
-    async def _build_filter_query(
+    async def filter_articles(  # noqa: WPS211
         self,
         *,
         tag: Optional[str] = None,
@@ -107,7 +106,8 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
         favorited: Optional[str] = None,
         limit: int = 20,
         offset: int = 0,
-    ) -> tuple:
+        requested_user: Optional[User] = None,
+    ) -> List[Article]:
         query_params: List[Union[str, int]] = []
         query_params_count = 0
 
@@ -199,64 +199,12 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
         )
         query_params.extend([limit, offset])
 
-        return query, query_params
-
-    async def filter_articles(  # noqa: WPS211
-        self,
-        *,
-        tag: Optional[str] = None,
-        author: Optional[str] = None,
-        favorited: Optional[str] = None,
-        limit: int = 20,
-        offset: int = 0,
-        requested_user: Optional[User] = None,
-    ) -> List[Article]:
-        query, query_params = await self._build_filter_query(
-            tag=tag,
-            author=author,
-            favorited=favorited,
-            limit=limit,
-            offset=offset,
-        )
-
         articles_rows = await self.connection.fetch(query.get_sql(), *query_params)
 
-        if not articles_rows:
-            return []
-
-        slugs = [row[SLUG_ALIAS] for row in articles_rows]
-        author_usernames = [row[AUTHOR_USERNAME_ALIAS] for row in articles_rows]
-
-        tags_map = await self._bulk_get_tags_for_articles(slugs)
-        favorites_count_map = await self._bulk_get_favorites_count_for_articles(slugs)
-        profiles_map = await self._bulk_get_profiles_by_usernames(
-            usernames=author_usernames,
+        return await self._get_articles_from_db_records(
+            articles_rows=articles_rows,
             requested_user=requested_user,
         )
-
-        favorited_map = {}
-        if requested_user:
-            favorited_map = await self._bulk_is_articles_favorited_by_user(
-                slugs=slugs,
-                user=requested_user,
-            )
-
-        return [
-            Article(
-                id_=article_row["id"],
-                slug=article_row[SLUG_ALIAS],
-                title=article_row["title"],
-                description=article_row["description"],
-                body=article_row["body"],
-                author=profiles_map.get(article_row[AUTHOR_USERNAME_ALIAS]),
-                tags=tags_map.get(article_row[SLUG_ALIAS], []),
-                favorites_count=favorites_count_map.get(article_row[SLUG_ALIAS], 0),
-                favorited=favorited_map.get(article_row[SLUG_ALIAS], False),
-                created_at=article_row["created_at"],
-                updated_at=article_row["updated_at"],
-            )
-            for article_row in articles_rows
-        ]
 
     async def get_articles_for_user_feed(
         self,
@@ -271,40 +219,10 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
             limit=limit,
             offset=offset,
         )
-
-        if not articles_rows:
-            return []
-
-        slugs = [row[SLUG_ALIAS] for row in articles_rows]
-        author_usernames = [row[AUTHOR_USERNAME_ALIAS] for row in articles_rows]
-
-        tags_map = await self._bulk_get_tags_for_articles(slugs)
-        favorites_count_map = await self._bulk_get_favorites_count_for_articles(slugs)
-        profiles_map = await self._bulk_get_profiles_by_usernames(
-            usernames=author_usernames,
+        return await self._get_articles_from_db_records(
+            articles_rows=articles_rows,
             requested_user=user,
         )
-        favorited_map = await self._bulk_is_articles_favorited_by_user(
-            slugs=slugs,
-            user=user,
-        )
-
-        return [
-            Article(
-                id_=article_row["id"],
-                slug=article_row[SLUG_ALIAS],
-                title=article_row["title"],
-                description=article_row["description"],
-                body=article_row["body"],
-                author=profiles_map.get(article_row[AUTHOR_USERNAME_ALIAS]),
-                tags=tags_map.get(article_row[SLUG_ALIAS], []),
-                favorites_count=favorites_count_map.get(article_row[SLUG_ALIAS], 0),
-                favorited=favorited_map.get(article_row[SLUG_ALIAS], False),
-                created_at=article_row["created_at"],
-                updated_at=article_row["updated_at"],
-            )
-            for article_row in articles_rows
-        ]
 
     async def get_article_by_slug(
         self,
@@ -314,34 +232,11 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
     ) -> Article:
         article_row = await queries.get_article_by_slug(self.connection, slug=slug)
         if article_row:
-            author_username = article_row[AUTHOR_USERNAME_ALIAS]
-
-            author_profile = await self._profiles_repo.get_profile_by_username(
-                username=author_username,
+            return await self._get_article_from_db_record(
+                article_row=article_row,
+                slug=article_row[SLUG_ALIAS],
+                author_username=article_row[AUTHOR_USERNAME_ALIAS],
                 requested_user=requested_user,
-            )
-
-            tags = await self.get_tags_for_article_by_slug(slug=slug)
-            favorites_count = await self.get_favorites_count_for_article_by_slug(slug=slug)
-            favorited = False
-            if requested_user:
-                favorited = await self.is_article_favorited_by_user(
-                    slug=slug,
-                    user=requested_user,
-                )
-
-            return Article(
-                id_=article_row["id"],
-                slug=slug,
-                title=article_row["title"],
-                description=article_row["description"],
-                body=article_row["body"],
-                author=author_profile,
-                tags=tags,
-                favorites_count=favorites_count,
-                favorited=favorited,
-                created_at=article_row["created_at"],
-                updated_at=article_row["updated_at"],
             )
 
         raise EntityDoesNotExist("article with slug {0} does not exist".format(slug))
@@ -386,6 +281,65 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
             slug=article.slug,
         )
 
+    async def _get_articles_from_db_records(
+        self,
+        *,
+        articles_rows: List[Record],
+        requested_user: Optional[User],
+    ) -> List[Article]:
+        if not articles_rows:
+            return []
+
+        slugs = [row[SLUG_ALIAS] for row in articles_rows]
+        author_usernames = list({row[AUTHOR_USERNAME_ALIAS] for row in articles_rows})
+
+        profiles = await self._profiles_repo.get_profiles_by_usernames(
+            usernames=author_usernames,
+            requested_user=requested_user,
+        )
+
+        tags_rows = await queries.get_tags_for_articles_by_slugs(
+            self.connection,
+            slugs=slugs,
+        )
+        tags_by_slug: Dict[str, List[str]] = {slug: [] for slug in slugs}
+        for row in tags_rows:
+            tags_by_slug[row["slug"]].append(row["tag"])
+
+        favorites_rows = await queries.get_favorites_count_for_articles_by_slugs(
+            self.connection,
+            slugs=slugs,
+        )
+        favorites_count_by_slug: Dict[str, int] = {
+            row["slug"]: row["favorites_count"] for row in favorites_rows
+        }
+
+        favorited_slugs: Set[str] = set()
+        if requested_user:
+            favorited_rows = await queries.get_articles_favorited_by_user(
+                self.connection,
+                username=requested_user.username,
+                slugs=slugs,
+            )
+            favorited_slugs = {row["slug"] for row in favorited_rows}
+
+        return [
+            Article(
+                id_=row["id"],
+                slug=row[SLUG_ALIAS],
+                title=row["title"],
+                description=row["description"],
+                body=row["body"],
+                author=profiles[row[AUTHOR_USERNAME_ALIAS]],
+                tags=tags_by_slug.get(row[SLUG_ALIAS], []),
+                favorites_count=favorites_count_by_slug.get(row[SLUG_ALIAS], 0),
+                favorited=row[SLUG_ALIAS] in favorited_slugs,
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+            for row in articles_rows
+        ]
+
     async def _get_article_from_db_record(
         self,
         *,
@@ -423,111 +377,3 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
             self.connection,
             [{SLUG_ALIAS: slug, "tag": tag} for tag in tags],
         )
-
-    async def _bulk_get_tags_for_articles(self, slugs: List[str]) -> dict:
-        if not slugs:
-            return {}
-
-        placeholders = ", ".join(f"${i+1}" for i in range(len(slugs)))
-        query = f"""
-            SELECT a.slug, ARRAY_AGG(t.tag) as tags
-            FROM articles a
-            LEFT JOIN articles_to_tags att ON a.id = att.article_id
-            LEFT JOIN tags t ON att.tag = t.tag
-            WHERE a.slug IN ({placeholders})
-            GROUP BY a.slug
-        """
-
-        rows = await self.connection.fetch(query, *slugs)
-        return {row["slug"]: row["tags"] or [] for row in rows}
-
-    async def _bulk_get_favorites_count_for_articles(self, slugs: List[str]) -> dict:
-        if not slugs:
-            return {}
-
-        placeholders = ", ".join(f"${i+1}" for i in range(len(slugs)))
-        query = f"""
-            SELECT a.slug, COUNT(f.article_id) as favorites_count
-            FROM articles a
-            LEFT JOIN favorites f ON a.id = f.article_id
-            WHERE a.slug IN ({placeholders})
-            GROUP BY a.slug
-        """
-
-        rows = await self.connection.fetch(query, *slugs)
-        return {row["slug"]: row["favorites_count"] or 0 for row in rows}
-
-    async def _bulk_is_articles_favorited_by_user(
-        self,
-        *,
-        slugs: List[str],
-        user: User,
-    ) -> dict:
-        if not slugs or not user:
-            return {}
-
-        placeholders = ", ".join(f"${i+2}" for i in range(len(slugs)))
-        query = f"""
-            SELECT a.slug, CASE WHEN f.article_id IS NOT NULL THEN TRUE ELSE FALSE END as favorited
-            FROM articles a
-            LEFT JOIN favorites f ON 
-                a.id = f.article_id AND 
-                f.user_id = (SELECT id FROM users WHERE username = $1)
-            WHERE a.slug IN ({placeholders})
-        """
-
-        rows = await self.connection.fetch(query, user.username, *slugs)
-        return {row["slug"]: row["favorited"] for row in rows}
-
-    async def _bulk_get_profiles_by_usernames(
-        self,
-        *,
-        usernames: List[str],
-        requested_user: Optional[User],
-    ) -> dict:
-        if not usernames:
-            return {}
-
-        unique_usernames = list(set(usernames))
-        placeholders = ", ".join(f"${i+1}" for i in range(len(unique_usernames)))
-
-        if requested_user:
-            query = f"""
-                SELECT 
-                    u.username,
-                    u.bio,
-                    u.image,
-                    CASE WHEN f.following_id IS NOT NULL THEN TRUE ELSE FALSE END as following
-                FROM users u
-                LEFT JOIN followers_to_followings f ON 
-                    f.follower_id = (SELECT id FROM users WHERE username = ${len(unique_usernames) + 1})
-                    AND f.following_id = u.id
-                WHERE u.username IN ({placeholders})
-            """
-            rows = await self.connection.fetch(
-                query, *unique_usernames, requested_user.username
-            )
-            return {
-                row["username"]: Profile(
-                    username=row["username"],
-                    bio=row["bio"],
-                    image=row["image"],
-                    following=row["following"],
-                )
-                for row in rows
-            }
-        else:
-            query = f"""
-                SELECT username, bio, image
-                FROM users
-                WHERE username IN ({placeholders})
-            """
-            rows = await self.connection.fetch(query, *unique_usernames)
-            return {
-                row["username"]: Profile(
-                    username=row["username"],
-                    bio=row["bio"],
-                    image=row["image"],
-                )
-                for row in rows
-            }

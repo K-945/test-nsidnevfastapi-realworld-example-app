@@ -1,6 +1,6 @@
 import logging
 
-from pydantic import SecretStr
+from pydantic import PostgresDsn, SecretStr
 
 from app.core.settings.app import AppSettings
 
@@ -12,7 +12,7 @@ class TestAppSettings(AppSettings):
 
     secret_key: SecretStr = SecretStr("test_secret")
 
-    database_url: str = "postgresql://user:pass@localhost:5432/test_db"
+    database_url: PostgresDsn
     max_connection_count: int = 5
     min_connection_count: int = 5
 

@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Set
 
 from asyncpg import Connection, Record
 
@@ -46,29 +46,28 @@ class CommentsRepository(BaseRepository):
         article: Article,
         user: Optional[User] = None,
     ) -> List[Comment]:
-        comments_rows = await queries.get_comments_for_article_by_slug(
+        comments_rows = await queries.get_comments_for_article_by_slug_with_author_info(
             self.connection,
             slug=article.slug,
         )
-
         if not comments_rows:
             return []
 
-        author_usernames = [row["author_username"] for row in comments_rows]
-        profiles_map = await self._bulk_get_profiles_by_usernames(
+        author_usernames = list({row["author_username"] for row in comments_rows})
+        profiles = await self._profiles_repo.get_profiles_by_usernames(
             usernames=author_usernames,
             requested_user=user,
         )
 
         return [
             Comment(
-                id_=comment_row["id"],
-                body=comment_row["body"],
-                author=profiles_map.get(comment_row["author_username"]),
-                created_at=comment_row["created_at"],
-                updated_at=comment_row["updated_at"],
+                id_=row["id"],
+                body=row["body"],
+                author=profiles[row["author_username"]],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
             )
-            for comment_row in comments_rows
+            for row in comments_rows
         ]
 
     async def create_comment_for_article(
@@ -114,56 +113,3 @@ class CommentsRepository(BaseRepository):
             created_at=comment_row["created_at"],
             updated_at=comment_row["updated_at"],
         )
-
-    async def _bulk_get_profiles_by_usernames(
-        self,
-        *,
-        usernames: List[str],
-        requested_user: Optional[User],
-    ) -> dict:
-        if not usernames:
-            return {}
-
-        unique_usernames = list(set(usernames))
-        placeholders = ", ".join(f"${i+1}" for i in range(len(unique_usernames)))
-
-        if requested_user:
-            query = f"""
-                SELECT 
-                    u.username,
-                    u.bio,
-                    u.image,
-                    CASE WHEN f.following_id IS NOT NULL THEN TRUE ELSE FALSE END as following
-                FROM users u
-                LEFT JOIN followers_to_followings f ON 
-                    f.follower_id = (SELECT id FROM users WHERE username = ${len(unique_usernames) + 1})
-                    AND f.following_id = u.id
-                WHERE u.username IN ({placeholders})
-            """
-            rows = await self.connection.fetch(
-                query, *unique_usernames, requested_user.username
-            )
-            return {
-                row["username"]: Profile(
-                    username=row["username"],
-                    bio=row["bio"],
-                    image=row["image"],
-                    following=row["following"],
-                )
-                for row in rows
-            }
-        else:
-            query = f"""
-                SELECT username, bio, image
-                FROM users
-                WHERE username IN ({placeholders})
-            """
-            rows = await self.connection.fetch(query, *unique_usernames)
-            return {
-                row["username"]: Profile(
-                    username=row["username"],
-                    bio=row["bio"],
-                    image=row["image"],
-                )
-                for row in rows
-            }
