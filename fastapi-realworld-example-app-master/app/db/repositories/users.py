@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import List, Optional
 
 from app.db.errors import EntityDoesNotExist
 from app.db.queries.queries import queries
@@ -25,6 +25,27 @@ class UsersRepository(BaseRepository):
         raise EntityDoesNotExist(
             "user with username {0} does not exist".format(username),
         )
+
+    async def get_users_by_usernames(self, *, usernames: List[str]) -> List[UserInDB]:
+        """批量获取用户，减少 N+1 查询问题"""
+        if not usernames:
+            return []
+
+        query = """
+            SELECT id,
+                   username,
+                   email,
+                   salt,
+                   hashed_password,
+                   bio,
+                   image,
+                   created_at,
+                   updated_at
+            FROM users
+            WHERE username = ANY($1)
+        """
+        rows = await self.connection.fetch(query, usernames)
+        return [UserInDB(**row) for row in rows]
 
     async def create_user(
         self,
