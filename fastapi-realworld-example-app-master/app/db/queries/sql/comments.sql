@@ -7,6 +7,18 @@ SELECT c.id,
 FROM commentaries c
          INNER JOIN articles a ON c.article_id = a.id AND (a.slug = :slug);
 
+-- name: get-comments-for-article-by-slug-with-author-info
+SELECT c.id,
+       c.body,
+       c.created_at,
+       c.updated_at,
+       u.username as author_username,
+       u.bio as author_bio,
+       u.image as author_image
+FROM commentaries c
+         INNER JOIN articles a ON c.article_id = a.id AND (a.slug = :slug)
+         INNER JOIN users u ON c.author_id = u.id;
+
 -- name: get-comment-by-id-and-slug^
 SELECT c.id,
        c.body,

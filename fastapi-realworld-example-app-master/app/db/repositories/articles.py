@@ -1,4 +1,4 @@
-from typing import List, Optional, Sequence, Union
+from typing import Dict, List, Optional, Sequence, Set, Union
 
 from asyncpg import Connection, Record
 from pypika import Query
@@ -201,15 +201,10 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
 
         articles_rows = await self.connection.fetch(query.get_sql(), *query_params)
 
-        return [
-            await self._get_article_from_db_record(
-                article_row=article_row,
-                slug=article_row[SLUG_ALIAS],
-                author_username=article_row[AUTHOR_USERNAME_ALIAS],
-                requested_user=requested_user,
-            )
-            for article_row in articles_rows
-        ]
+        return await self._get_articles_from_db_records(
+            articles_rows=articles_rows,
+            requested_user=requested_user,
+        )
 
     async def get_articles_for_user_feed(
         self,
@@ -224,15 +219,10 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
             limit=limit,
             offset=offset,
         )
-        return [
-            await self._get_article_from_db_record(
-                article_row=article_row,
-                slug=article_row[SLUG_ALIAS],
-                author_username=article_row[AUTHOR_USERNAME_ALIAS],
-                requested_user=user,
-            )
-            for article_row in articles_rows
-        ]
+        return await self._get_articles_from_db_records(
+            articles_rows=articles_rows,
+            requested_user=user,
+        )
 
     async def get_article_by_slug(
         self,
@@ -290,6 +280,65 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
             username=user.username,
             slug=article.slug,
         )
+
+    async def _get_articles_from_db_records(
+        self,
+        *,
+        articles_rows: List[Record],
+        requested_user: Optional[User],
+    ) -> List[Article]:
+        if not articles_rows:
+            return []
+
+        slugs = [row[SLUG_ALIAS] for row in articles_rows]
+        author_usernames = list({row[AUTHOR_USERNAME_ALIAS] for row in articles_rows})
+
+        profiles = await self._profiles_repo.get_profiles_by_usernames(
+            usernames=author_usernames,
+            requested_user=requested_user,
+        )
+
+        tags_rows = await queries.get_tags_for_articles_by_slugs(
+            self.connection,
+            slugs=slugs,
+        )
+        tags_by_slug: Dict[str, List[str]] = {slug: [] for slug in slugs}
+        for row in tags_rows:
+            tags_by_slug[row["slug"]].append(row["tag"])
+
+        favorites_rows = await queries.get_favorites_count_for_articles_by_slugs(
+            self.connection,
+            slugs=slugs,
+        )
+        favorites_count_by_slug: Dict[str, int] = {
+            row["slug"]: row["favorites_count"] for row in favorites_rows
+        }
+
+        favorited_slugs: Set[str] = set()
+        if requested_user:
+            favorited_rows = await queries.get_articles_favorited_by_user(
+                self.connection,
+                username=requested_user.username,
+                slugs=slugs,
+            )
+            favorited_slugs = {row["slug"] for row in favorited_rows}
+
+        return [
+            Article(
+                id_=row["id"],
+                slug=row[SLUG_ALIAS],
+                title=row["title"],
+                description=row["description"],
+                body=row["body"],
+                author=profiles[row[AUTHOR_USERNAME_ALIAS]],
+                tags=tags_by_slug.get(row[SLUG_ALIAS], []),
+                favorites_count=favorites_count_by_slug.get(row[SLUG_ALIAS], 0),
+                favorited=row[SLUG_ALIAS] in favorited_slugs,
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+            for row in articles_rows
+        ]
 
     async def _get_article_from_db_record(
         self,

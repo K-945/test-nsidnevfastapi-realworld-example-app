@@ -1,4 +1,4 @@
-from typing import Optional, Union
+from typing import Dict, List, Optional, Union
 
 from asyncpg import Connection
 
@@ -32,6 +32,42 @@ class ProfilesRepository(BaseRepository):
             )
 
         return profile
+
+    async def get_profiles_by_usernames(
+        self,
+        *,
+        usernames: List[str],
+        requested_user: Optional[UserLike],
+    ) -> Dict[str, Profile]:
+        if not usernames:
+            return {}
+
+        users_rows = await queries.get_users_by_usernames(
+            self.connection,
+            usernames=usernames,
+        )
+
+        profiles = {
+            row["username"]: Profile(
+                username=row["username"],
+                bio=row["bio"] or "",
+                image=row["image"],
+            )
+            for row in users_rows
+        }
+
+        if requested_user:
+            following_rows = await queries.get_following_status_for_usernames(
+                self.connection,
+                follower_username=requested_user.username,
+                following_usernames=usernames,
+            )
+            for row in following_rows:
+                username = row["following_username"]
+                if username in profiles:
+                    profiles[username].following = row["is_following"]
+
+        return profiles
 
     async def is_user_following_for_another_user(
         self,

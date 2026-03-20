@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Set
 
 from asyncpg import Connection, Record
 
@@ -8,6 +8,7 @@ from app.db.repositories.base import BaseRepository
 from app.db.repositories.profiles import ProfilesRepository
 from app.models.domain.articles import Article
 from app.models.domain.comments import Comment
+from app.models.domain.profiles import Profile
 from app.models.domain.users import User
 
 
@@ -45,17 +46,28 @@ class CommentsRepository(BaseRepository):
         article: Article,
         user: Optional[User] = None,
     ) -> List[Comment]:
-        comments_rows = await queries.get_comments_for_article_by_slug(
+        comments_rows = await queries.get_comments_for_article_by_slug_with_author_info(
             self.connection,
             slug=article.slug,
         )
+        if not comments_rows:
+            return []
+
+        author_usernames = list({row["author_username"] for row in comments_rows})
+        profiles = await self._profiles_repo.get_profiles_by_usernames(
+            usernames=author_usernames,
+            requested_user=user,
+        )
+
         return [
-            await self._get_comment_from_db_record(
-                comment_row=comment_row,
-                author_username=comment_row["author_username"],
-                requested_user=user,
+            Comment(
+                id_=row["id"],
+                body=row["body"],
+                author=profiles[row["author_username"]],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
             )
-            for comment_row in comments_rows
+            for row in comments_rows
         ]
 
     async def create_comment_for_article(
