@@ -39,35 +39,31 @@ class ProfilesRepository(BaseRepository):
         usernames: List[str],
         requested_user: Optional[UserLike],
     ) -> Dict[str, Profile]:
+        """批量获取用户 profiles，减少 N+1 查询问题"""
         if not usernames:
             return {}
 
-        users_rows = await queries.get_users_by_usernames(
-            self.connection,
-            usernames=usernames,
-        )
+        users = await self._users_repo.get_users_by_usernames(usernames=usernames)
 
-        profiles = {
-            row["username"]: Profile(
-                username=row["username"],
-                bio=row["bio"] or "",
-                image=row["image"],
+        profiles_map: Dict[str, Profile] = {}
+        for user in users:
+            profiles_map[user.username] = Profile(
+                username=user.username,
+                bio=user.bio,
+                image=user.image,
+                following=False,
             )
-            for row in users_rows
-        }
 
-        if requested_user:
-            following_rows = await queries.get_following_status_for_usernames(
-                self.connection,
-                follower_username=requested_user.username,
-                following_usernames=usernames,
+        if requested_user and usernames:
+            followings = await self._is_users_following_for_another_user(
+                target_usernames=usernames,
+                requested_user=requested_user,
             )
-            for row in following_rows:
-                username = row["following_username"]
-                if username in profiles:
-                    profiles[username].following = row["is_following"]
+            for username, is_following in followings.items():
+                if username in profiles_map:
+                    profiles_map[username].following = is_following
 
-        return profiles
+        return profiles_map
 
     async def is_user_following_for_another_user(
         self,
@@ -82,6 +78,30 @@ class ProfilesRepository(BaseRepository):
                 following_username=target_user.username,
             )
         )["is_following"]
+
+    async def _is_users_following_for_another_user(
+        self,
+        *,
+        target_usernames: List[str],
+        requested_user: UserLike,
+    ) -> Dict[str, bool]:
+        """批量检查 requested_user 是否关注了多个用户"""
+        if not target_usernames:
+            return {}
+
+        query = """
+            SELECT u.username,
+                   CASE WHEN f.following_id IS NOT NULL THEN TRUE ELSE FALSE END AS is_following
+            FROM users u
+            LEFT JOIN followers_to_followings f ON u.id = f.following_id
+                AND f.follower_id = (SELECT id FROM users WHERE username = $1)
+            WHERE u.username = ANY($2)
+        """
+        rows = await self.connection.fetch(
+            query, requested_user.username, target_usernames
+        )
+
+        return {row["username"]: row["is_following"] for row in rows}
 
     async def add_user_into_followers(
         self,

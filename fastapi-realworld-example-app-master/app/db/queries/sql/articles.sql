@@ -33,27 +33,6 @@ FROM tags t
         AND
         att.article_id = (SELECT id FROM articles WHERE slug = :slug);
 
--- name: get-tags-for-articles-by-slugs
-SELECT a.slug, att.tag
-FROM articles a
-         INNER JOIN articles_to_tags att ON a.id = att.article_id
-WHERE a.slug = ANY(:slugs);
-
--- name: get-favorites-count-for-articles-by-slugs
-SELECT a.slug, COUNT(f.user_id) as favorites_count
-FROM articles a
-         LEFT JOIN favorites f ON a.id = f.article_id
-WHERE a.slug = ANY(:slugs)
-GROUP BY a.slug;
-
--- name: get-articles-favorited-by-user
-SELECT a.slug
-FROM articles a
-         INNER JOIN favorites f ON a.id = f.article_id
-         INNER JOIN users u ON f.user_id = u.id
-WHERE u.username = :username
-  AND a.slug = ANY(:slugs);
-
 
 -- name: get-article-by-slug^
 SELECT id,

@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional, Sequence, Set, Union
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from asyncpg import Connection, Record
 from pypika import Query
@@ -17,6 +17,7 @@ from app.db.repositories.base import BaseRepository
 from app.db.repositories.profiles import ProfilesRepository
 from app.db.repositories.tags import TagsRepository
 from app.models.domain.articles import Article
+from app.models.domain.profiles import Profile
 from app.models.domain.users import User
 
 AUTHOR_USERNAME_ALIAS = "author_username"
@@ -201,8 +202,11 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
 
         articles_rows = await self.connection.fetch(query.get_sql(), *query_params)
 
+        if not articles_rows:
+            return []
+
         return await self._get_articles_from_db_records(
-            articles_rows=articles_rows,
+            article_rows=articles_rows,
             requested_user=requested_user,
         )
 
@@ -219,8 +223,12 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
             limit=limit,
             offset=offset,
         )
+
+        if not articles_rows:
+            return []
+
         return await self._get_articles_from_db_records(
-            articles_rows=articles_rows,
+            article_rows=articles_rows,
             requested_user=user,
         )
 
@@ -284,61 +292,118 @@ class ArticlesRepository(BaseRepository):  # noqa: WPS214
     async def _get_articles_from_db_records(
         self,
         *,
-        articles_rows: List[Record],
+        article_rows: List[Record],
         requested_user: Optional[User],
     ) -> List[Article]:
-        if not articles_rows:
-            return []
+        """批量获取文章，减少 N+1 查询问题"""
+        slugs = [row[SLUG_ALIAS] for row in article_rows]
+        author_usernames = list(set(row[AUTHOR_USERNAME_ALIAS] for row in article_rows))
 
-        slugs = [row[SLUG_ALIAS] for row in articles_rows]
-        author_usernames = list({row[AUTHOR_USERNAME_ALIAS] for row in articles_rows})
+        tags_map = await self._get_tags_for_articles(slugs)
+        favorites_count_map = await self._get_favorites_counts_for_articles(slugs)
 
-        profiles = await self._profiles_repo.get_profiles_by_usernames(
+        favorited_map = {}
+        if requested_user:
+            favorited_map = await self._is_articles_favorited_by_user(
+                slugs=slugs,
+                user=requested_user,
+            )
+
+        profiles_map = await self._profiles_repo.get_profiles_by_usernames(
             usernames=author_usernames,
             requested_user=requested_user,
         )
 
-        tags_rows = await queries.get_tags_for_articles_by_slugs(
-            self.connection,
-            slugs=slugs,
-        )
-        tags_by_slug: Dict[str, List[str]] = {slug: [] for slug in slugs}
-        for row in tags_rows:
-            tags_by_slug[row["slug"]].append(row["tag"])
+        result = []
+        for article_row in article_rows:
+            slug = article_row[SLUG_ALIAS]
+            author_username = article_row[AUTHOR_USERNAME_ALIAS]
 
-        favorites_rows = await queries.get_favorites_count_for_articles_by_slugs(
-            self.connection,
-            slugs=slugs,
-        )
-        favorites_count_by_slug: Dict[str, int] = {
-            row["slug"]: row["favorites_count"] for row in favorites_rows
-        }
-
-        favorited_slugs: Set[str] = set()
-        if requested_user:
-            favorited_rows = await queries.get_articles_favorited_by_user(
-                self.connection,
-                username=requested_user.username,
-                slugs=slugs,
+            article = Article(
+                id_=article_row["id"],
+                slug=slug,
+                title=article_row["title"],
+                description=article_row["description"],
+                body=article_row["body"],
+                author=profiles_map.get(
+                    author_username,
+                    Profile(username=author_username, bio="", image=""),
+                ),
+                tags=tags_map.get(slug, []),
+                favorites_count=favorites_count_map.get(slug, 0),
+                favorited=favorited_map.get(slug, False),
+                created_at=article_row["created_at"],
+                updated_at=article_row["updated_at"],
             )
-            favorited_slugs = {row["slug"] for row in favorited_rows}
+            result.append(article)
 
-        return [
-            Article(
-                id_=row["id"],
-                slug=row[SLUG_ALIAS],
-                title=row["title"],
-                description=row["description"],
-                body=row["body"],
-                author=profiles[row[AUTHOR_USERNAME_ALIAS]],
-                tags=tags_by_slug.get(row[SLUG_ALIAS], []),
-                favorites_count=favorites_count_by_slug.get(row[SLUG_ALIAS], 0),
-                favorited=row[SLUG_ALIAS] in favorited_slugs,
-                created_at=row["created_at"],
-                updated_at=row["updated_at"],
-            )
-            for row in articles_rows
-        ]
+        return result
+
+    async def _get_tags_for_articles(self, slugs: List[str]) -> Dict[str, List[str]]:
+        """批量获取多个文章的标签"""
+        if not slugs:
+            return {}
+
+        query = """
+            SELECT a.slug, t.tag
+            FROM tags t
+            INNER JOIN articles_to_tags att ON t.tag = att.tag
+            INNER JOIN articles a ON att.article_id = a.id
+            WHERE a.slug = ANY($1)
+        """
+        rows = await self.connection.fetch(query, slugs)
+
+        tags_map: Dict[str, List[str]] = {}
+        for row in rows:
+            slug = row["slug"]
+            if slug not in tags_map:
+                tags_map[slug] = []
+            tags_map[slug].append(row["tag"])
+
+        return tags_map
+
+    async def _get_favorites_counts_for_articles(
+        self, slugs: List[str]
+    ) -> Dict[str, int]:
+        """批量获取多个文章的收藏数"""
+        if not slugs:
+            return {}
+
+        query = """
+            SELECT a.slug, COUNT(f.user_id) as favorites_count
+            FROM articles a
+            LEFT JOIN favorites f ON a.id = f.article_id
+            WHERE a.slug = ANY($1)
+            GROUP BY a.id, a.slug
+        """
+        rows = await self.connection.fetch(query, slugs)
+
+        return {row["slug"]: row["favorites_count"] for row in rows}
+
+    async def _is_articles_favorited_by_user(
+        self,
+        *,
+        slugs: List[str],
+        user: User,
+    ) -> Dict[str, bool]:
+        """批量检查用户是否收藏了多个文章"""
+        if not slugs:
+            return {}
+
+        query = """
+            SELECT a.slug, TRUE as favorited
+            FROM articles a
+            INNER JOIN favorites f ON a.id = f.article_id
+            INNER JOIN users u ON f.user_id = u.id
+            WHERE a.slug = ANY($1) AND u.username = $2
+        """
+        rows = await self.connection.fetch(query, slugs, user.username)
+
+        favorited_map = {slug: False for slug in slugs}
+        for row in rows:
+            favorited_map[row["slug"]] = True
+
+        return favorited_map
 
     async def _get_article_from_db_record(
         self,
